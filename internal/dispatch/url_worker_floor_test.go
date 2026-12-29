@@ -41,3 +41,21 @@ func TestSetMaxBacklogFloorFollowsTheLatestShrink(t *testing.T) {
 		t.Fatalf("floor after shrinking to 12 with 10 held: got %d, want 0", got)
 	}
 }
+
+func TestEnablingBacklogLimitProtectsSmallQueues(t *testing.T) {
+	w := &URLWorker{}
+	w.backlog.Store(15)
+	w.setMaxBacklog(4)
+	if got := w.shrinkFloor.Load(); got != 15 {
+		t.Fatalf("unlimited to 4 with 15 held: floor = %d, want 15", got)
+	}
+	w.backlog.Store(18)
+	w.setMaxBacklog(4)
+	if got := w.shrinkFloor.Load(); got != 15 {
+		t.Fatalf("repeated header raised floor to %d", got)
+	}
+	w.setMaxBacklog(0)
+	if got := w.shrinkFloor.Load(); got != 0 {
+		t.Fatalf("disabling limit kept floor %d", got)
+	}
+}

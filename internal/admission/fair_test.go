@@ -110,3 +110,28 @@ func TestFairAdmissionFullyRefusesQueueAtTwiceItsShare(t *testing.T) {
 		t.Fatalf("queue far above its share should be refused at full pressure: %+v", decision)
 	}
 }
+
+func TestFairAdmissionExactBounds(t *testing.T) {
+	const budget int64 = 1<<53 + 3
+	const ceiling = budget + budget/4
+	const largest = 1<<63 - 1
+	for _, tc := range []struct {
+		name                       string
+		queue, total, limit, floor int64
+		allow                      bool
+	}{
+		{"at both boundaries", budget/2 - 1, ceiling - 1, budget, 0, true},
+		{"above share", budget / 2, budget, budget, 0, false},
+		{"above ceiling", 0, ceiling, budget, 0, false},
+		{"above adjusted ceiling", 0, ceiling, 100, budget, false},
+		{"large floor", 0, largest - 1, 100, largest, true},
+		{"unrepresentable total", 0, largest, 100, largest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := DecideFairWithFloor(tc.queue, tc.total, 2, tc.limit, tc.floor, 0)
+			if got.Allowed != tc.allow || got.Snapshot.UpstreamBacklog < 0 {
+				t.Fatalf("want allowed=%v with nonnegative counts, got %+v", tc.allow, got)
+			}
+		})
+	}
+}

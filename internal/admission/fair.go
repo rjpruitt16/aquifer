@@ -18,11 +18,30 @@ const (
 // admission starts turning work away.
 const FairStart = 0.70
 
-// FairCeiling is how far past its budget a target API's backlog may grow
-// while queues at or below their fair share keep entering. Past it, every
-// request is refused. After a target API shrinks the budget, it applies to
-// the backlog held at that moment instead (see DecideFairWithFloor).
-const FairCeiling = 1.25
+// NextShrinkFloor protects small queues when a target lowers its budget
+// below the existing backlog. Zero means unlimited, so enabling a limit
+// also counts as a cut. Repeated headers must not reset the floor.
+func NextShrinkFloor(old, budget, held, floor int64) int64 {
+	switch {
+	case budget == old:
+		return floor
+	case budget == 0 || held <= budget:
+		return 0
+	case old == 0 || budget < old:
+		return held
+	default:
+		// A partial raise cannot increase the floor.
+		return min(floor, held)
+	}
+}
+
+// Past the budget only small queues can enter, up to 125% of the
+// larger of the budget and shrink floor. Subtract before comparing
+// to avoid overflowing int64 or rounding a large count to float64.
+func withinGrace(queue, total int64, active int, budget, floor int64) bool {
+	base := max(budget, floor)
+	return active > 1 && queue <= budget/int64(active) && total-base <= base/4
+}
 
 // QueueSnapshot is the per-target-API state used for fair admission and
 // returned to callers as response headers. Counts include the request being
@@ -58,17 +77,21 @@ func DecideFair(queuePending, totalPending int64, activeQueues int, maxBacklog i
 	return DecideFairWithFloor(queuePending, totalPending, activeQueues, maxBacklog, 0, draw)
 }
 
-// DecideFairWithFloor is DecideFair where the ceiling for under-share queues
-// is FairCeiling times the larger of maxBacklog and ceilingFloor. A target
-// API's X-Aqueduct-Max-Backlog can shrink the budget below what the node
-// already holds; without a floor, the backlog then sits above the shrunken
-// ceiling and every queue is refused, the small ones too. The caller passes
-// the backlog held when the budget shrank, until it drains: queues over their
-// share of the new budget stay refused, and the backlog grows at most 25%
-// past what was already held.
+// DecideFairWithFloor uses the current budget for each queue's share.
+// Only the total backlog ceiling takes the floor into account.
 func DecideFairWithFloor(queuePending, totalPending int64, activeQueues int, maxBacklog, ceilingFloor int64, draw float64) FairDecision {
 	if activeQueues < 1 {
 		activeQueues = 1
+	}
+
+	// An unrepresentable projection cannot be reserved. Report the
+	// existing counts instead of returning a negative backlog.
+	if queuePending == math.MaxInt64 || totalPending == math.MaxInt64 {
+		return FairDecision{Reason: "upstream_queue", Snapshot: QueueSnapshot{
+			ActiveQueues: activeQueues, UpstreamBacklog: totalPending,
+			QueueBacklog: queuePending, MaxBacklog: maxBacklog,
+			AdmissionPressure: 1, RejectionProbability: 1,
+		}}
 	}
 
 	projectedQueue := queuePending + 1
@@ -83,13 +106,9 @@ func DecideFairWithFloor(queuePending, totalPending int64, activeQueues int, max
 	if maxBacklog <= 0 {
 		return FairDecision{Allowed: true, Snapshot: snapshot}
 	}
-	fairShare := float64(maxBacklog) / float64(activeQueues)
 	if projectedTotal > maxBacklog {
-		// Past the budget only queues above their fair share are refused, so
-		// one large queue filling the budget doesn't lock out small ones.
-		underShare := activeQueues > 1 && float64(projectedQueue) <= fairShare
 		snapshot.AdmissionPressure = 1
-		if underShare && float64(projectedTotal) <= FairCeiling*float64(max(maxBacklog, ceilingFloor)) {
+		if withinGrace(projectedQueue, projectedTotal, activeQueues, maxBacklog, ceilingFloor) {
 			return FairDecision{Allowed: true, Snapshot: snapshot}
 		}
 		snapshot.RejectionProbability = 1
@@ -101,12 +120,16 @@ func DecideFairWithFloor(queuePending, totalPending int64, activeQueues int, max
 
 	start := FairStart * float64(maxBacklog)
 	pressure := Clamp((float64(projectedTotal)-start)/(float64(maxBacklog)-start), 0, 1)
+	snapshot.AdmissionPressure = pressure
+	if projectedQueue <= maxBacklog/int64(activeQueues) {
+		return FairDecision{Allowed: true, Snapshot: snapshot}
+	}
+	fairShare := float64(maxBacklog) / float64(activeQueues)
 	// A queue at twice its fair share or more is fully in excess, so at full
 	// pressure it is refused every time, before the budget fills.
 	excess := Clamp((float64(projectedQueue)-fairShare)/fairShare, 0, 1)
 	probability := pressure * excess
 
-	snapshot.AdmissionPressure = pressure
 	snapshot.RejectionProbability = probability
 	if probability > 0 && Clamp(draw, 0, math.Nextafter(1, 0)) < probability {
 		return FairDecision{Allowed: false, Reason: "queue_fair_share", Snapshot: snapshot}

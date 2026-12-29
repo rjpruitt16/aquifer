@@ -1,0 +1,6 @@
+name = "aquifer"
+defaultTargets = ["FairAdmission"]
+
+[[lean_lib]]
+name = "FairAdmission"
+leanOptions = { warningAsError = true }
