@@ -4,7 +4,8 @@
 [admission/fair.go](../internal/admission/fair.go). A budget of zero means
 unlimited. If a target enables a limit of 4 with 15 jobs already held,
 the ceiling for small queues is 18 jobs (15 plus a quarter, rounded down).
-Each queue's share still comes from the new budget of 4.
+Above the budget, admission requires multiple active queues. The incoming
+job must keep its queue within its share of the new budget of 4.
 
 Lean checks that a repeated header keeps the floor, a cut below the backlog
 sets it to the held count, a changed limit covering all work clears it, and
