@@ -7,7 +7,8 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Hurl 6 requires libxml2.so.2, missing from the Ubuntu 26.04 runner.
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4
@@ -36,8 +37,9 @@ jobs:
       - name: Install hurl
         run: |
           VERSION=6.0.0
-          curl -LO https://github.com/Orange-OpenSource/hurl/releases/download/${VERSION}/hurl_${VERSION}_amd64.deb
-          sudo dpkg -i hurl_${VERSION}_amd64.deb
+          curl -fsSLO https://github.com/Orange-OpenSource/hurl/releases/download/${VERSION}/hurl_${VERSION}_amd64.deb
+          sudo apt-get update
+          sudo apt-get install -y ./hurl_${VERSION}_amd64.deb
 
       - name: Smoke test
         run: hurl --test tests/smoke.hurl
