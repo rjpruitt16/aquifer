@@ -1,0 +1,26 @@
+name: Fair admission proofs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: proofs
+          build: "true"
+      - name: Compare Go decisions with Lean
+        working-directory: proofs
+        shell: bash
+        run: lake env lean --run Cases.lean | go run check.go
